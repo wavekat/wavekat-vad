@@ -71,13 +71,13 @@ fn cargo_tree(args: &[&str]) -> String {
 
 /// Strips ANSI CSI escape sequences (`ESC [` … final byte) from one line.
 ///
-/// A coloured node line is `"\x1b[2m├──\x1b[0m earshot v1.2.1"`. The name
+/// A coloured node line is `"\x1b[2m├──\x1b[0m earshot v2.0.0"`. The name
 /// parser below trims leading non-alphanumerics, which eats `ESC` and `[` and
 /// then stops at the `2` of `\x1b[2m` — `2` *is* alphanumeric — so the node's
 /// name reads as `2m├──\x1b[0m`. Every node parses to garbage and the
 /// isolation assertions fail against a dependency tree that is in fact
 /// correct: the panic message prints a tree whose first line is
-/// `├── earshot v1.2.1` while claiming earshot is absent.
+/// `├── earshot v2.0.0` while claiming earshot is absent.
 ///
 /// `cargo_tree` above forces `CARGO_TERM_COLOR=never`, which removes the
 /// cause. This keeps the parser correct for any input rather than only for the
@@ -124,8 +124,8 @@ fn crate_names(tree: &str) -> Vec<String> {
 #[test]
 fn crate_names_reads_a_colour_escaped_tree() {
     let coloured = concat!(
-        "wavekat-vad v0.1.16 (/w/wavekat-vad)\n",
-        "\x1b[2m├──\x1b[0m earshot v1.2.1\n",
+        "wavekat-vad v0.1.17 (/w/wavekat-vad)\n",
+        "\x1b[2m├──\x1b[0m earshot v2.0.0\n",
         "\x1b[2m└──\x1b[0m thiserror v2.0.18\n",
     );
     assert_eq!(

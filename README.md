@@ -134,7 +134,7 @@ let samples = vec![0i16; 256]; // 16ms at 16kHz
 let probability = vad.process(&samples, 16000).unwrap(); // 0.0–1.0
 ```
 
-Unlike the ONNX backends, construction cannot fail. The frame size is exactly 256 samples — nothing else is accepted — so pair it with [`FrameAdapter`](#frameadapter) if your transport delivers 20 ms / 320-sample packets. Each detector carries about 8 KiB of streaming state, so create one per stream and call `reset()` when a new stream starts.
+Unlike the ONNX backends, construction cannot fail. The frame size is exactly 256 samples — nothing else is accepted — so pair it with [`FrameAdapter`](#frameadapter) if your transport delivers 20 ms / 320-sample packets. Each detector carries about 5 KiB of streaming state, so create one per stream and call `reset()` when a new stream starts.
 
 See [Builds With No Native Dependencies](#builds-with-no-native-dependencies) for why this backend exists.
 

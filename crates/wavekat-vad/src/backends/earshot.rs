@@ -52,7 +52,7 @@
 
 use crate::error::VadError;
 use crate::{ProcessTimings, VadCapabilities, VoiceActivityDetector};
-use earshot::{DefaultPredictor, Detector};
+use earshot::Detector;
 use std::time::{Duration, Instant};
 
 /// The only sample rate Earshot accepts, in Hz.
@@ -64,14 +64,17 @@ pub const FRAME_SIZE: usize = 256;
 /// Frame duration in milliseconds (`FRAME_SIZE` at `SAMPLE_RATE`).
 pub const FRAME_DURATION_MS: u32 = 16;
 
+const _: () = assert!(SAMPLE_RATE as usize == earshot::SAMPLE_RATE);
+const _: () = assert!(FRAME_SIZE == earshot::FRAME_SIZE);
+
 /// Voice activity detector backed by the pure-Rust [`earshot`] crate.
 ///
 /// Create one per audio stream. See the [module documentation](self) for
 /// audio requirements and streaming semantics.
 pub struct EarshotVad {
-    /// Boxed because `Detector` keeps ~8 KiB of state inline; `default_boxed`
-    /// builds it directly on the heap instead of via an 8 KiB stack temporary.
-    detector: Box<Detector<DefaultPredictor>>,
+    /// Boxed because `Detector` keeps ~5 KiB of state inline; `default_boxed`
+    /// builds it directly on the heap instead of via a large stack temporary.
+    detector: Box<Detector>,
     inference_time: Duration,
     frames: u64,
 }
@@ -124,7 +127,7 @@ impl VoiceActivityDetector for EarshotVad {
         }
 
         let start = Instant::now();
-        let score = self.detector.predict_i16(samples);
+        let score = self.detector.predict(samples).as_f32();
         self.inference_time += start.elapsed();
         self.frames += 1;
 
@@ -151,16 +154,27 @@ impl VoiceActivityDetector for EarshotVad {
 mod tests {
     use super::*;
 
-    /// Deterministic pseudo-speech: a sum of sines with a fixed seed-free
-    /// formula, so every run produces byte-identical input.
+    /// Deterministic pseudo-speech: a pitch- and syllable-modulated harmonic
+    /// stack with a closed-form phase so every run and offset is exact.
+    ///
+    /// Earshot 2.0 is trained to reject stationary music tones, so a flat
+    /// unmodulated sine chord scores near silence; modulating F0 and amplitude
+    /// envelope gives a speech-like signal without checking in a WAV fixture.
     fn tone(offset: usize, len: usize) -> Vec<i16> {
+        use std::f32::consts::TAU;
         (offset..offset + len)
             .map(|n| {
                 let t = n as f32 / SAMPLE_RATE as f32;
-                let v = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.4
-                    + (2.0 * std::f32::consts::PI * 700.0 * t).sin() * 0.25
-                    + (2.0 * std::f32::consts::PI * 1900.0 * t).sin() * 0.1;
-                (v * 12000.0) as i16
+                // Analytic integral of f0(t) = 140 + 35 * sin(2π * 2.2 * t).
+                let phase = TAU * 140.0 * t - (35.0 / 2.2) * (TAU * 2.2 * t).cos();
+                let env = 0.3 + 0.7 * (0.5 + 0.5 * (TAU * 3.5 * t).sin());
+                let v = (phase.sin() * 0.35
+                    + (2.0 * phase).sin() * 0.30
+                    + (3.0 * phase).sin() * 0.25
+                    + (5.0 * phase).sin() * 0.15
+                    + (7.0 * phase).sin() * 0.10)
+                    * env;
+                (v * 14000.0).clamp(-32768.0, 32767.0) as i16
             })
             .collect()
     }
@@ -229,8 +243,7 @@ mod tests {
                 "frame {i} score {score} outside 0.0..=1.0"
             );
         }
-        // Silence must also stay in range (and must not produce the -1.0
-        // sentinel the upstream crate returns for malformed frames).
+        // Silence must also stay in range.
         let mut vad = EarshotVad::new();
         for _ in 0..40 {
             let score = vad.process(&[0i16; FRAME_SIZE], SAMPLE_RATE).unwrap();
@@ -444,6 +457,17 @@ mod tests {
                 .collect()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn detector_state_stays_boxed_off_the_stack() {
+        // `earshot::Detector` holds ~5 KiB inline; `EarshotVad` boxes it so
+        // callers can move it freely without large stack copies.
+        assert!(
+            std::mem::size_of::<EarshotVad>() <= 64,
+            "EarshotVad grew to {} bytes",
+            std::mem::size_of::<EarshotVad>()
+        );
     }
 
     #[test]

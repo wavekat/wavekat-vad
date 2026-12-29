@@ -20,8 +20,8 @@
     "f1": 0.913
   },
   "earshot": {
-    "precision": 0.909,
-    "recall": 0.949,
-    "f1": 0.928
+    "precision": 0.901,
+    "recall": 0.92,
+    "f1": 0.91
   }
 }

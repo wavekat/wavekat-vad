@@ -107,7 +107,7 @@ fn strip_ansi(line: &str) -> String {
 fn crate_names(tree: &str) -> Vec<String> {
     tree.lines()
         .filter_map(|line| {
-            // Nodes look like "├── webrtc-vad v0.4.0" or "wavekat-vad v0.1.16 (/path)".
+            // Nodes look like "├── webrtc-vad v0.4.0" or "wavekat-vad v0.1.17 (/path)".
             let line = strip_ansi(line);
             let rest = line.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
             let name = rest.split_whitespace().next()?;

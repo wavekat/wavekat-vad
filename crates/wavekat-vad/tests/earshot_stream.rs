@@ -34,7 +34,9 @@ fn signal(offset: usize, len: usize) -> Vec<i16> {
 fn direct_scores(audio: &[i16]) -> Vec<f32> {
     let mut vad = EarshotVad::new();
     audio
-        .chunks_exact(FRAME_SIZE)
+        .as_chunks::<FRAME_SIZE>()
+        .0
+        .iter()
         .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
         .collect()
 }

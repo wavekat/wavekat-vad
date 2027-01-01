@@ -12,6 +12,9 @@
 //!
 //! # FireRedVAD:
 //! cargo run --example detect_speech --features firered -- --backend firered path/to/audio.wav
+//!
+//! # Earshot (pure Rust, no native deps):
+//! cargo run --example detect_speech --no-default-features --features earshot -- --backend earshot path/to/audio.wav
 //! ```
 
 use std::env;
@@ -41,6 +44,11 @@ fn create_vad(backend: &str) -> Box<dyn VoiceActivityDetector> {
             use wavekat_vad::backends::firered::FireRedVad;
             Box::new(FireRedVad::new().expect("failed to create FireRedVAD"))
         }
+        #[cfg(feature = "earshot")]
+        "earshot" => {
+            use wavekat_vad::backends::earshot::EarshotVad;
+            Box::new(EarshotVad::new())
+        }
         other => {
             eprintln!("Unknown or disabled backend: {other}");
             eprintln!("Available backends:");
@@ -52,6 +60,8 @@ fn create_vad(backend: &str) -> Box<dyn VoiceActivityDetector> {
             eprintln!("  ten-vad");
             #[cfg(feature = "firered")]
             eprintln!("  firered");
+            #[cfg(feature = "earshot")]
+            eprintln!("  earshot");
             std::process::exit(1);
         }
     }
@@ -85,7 +95,9 @@ fn main() {
     }
 
     let wav_path = wav_path.unwrap_or_else(|| {
-        eprintln!("Usage: detect_speech [--backend webrtc|silero|ten-vad|firered] <wav-file>");
+        eprintln!(
+            "Usage: detect_speech [--backend webrtc|silero|ten-vad|firered|earshot] <wav-file>"
+        );
         std::process::exit(1);
     });
 

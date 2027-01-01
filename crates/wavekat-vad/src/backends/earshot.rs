@@ -52,7 +52,7 @@
 
 use crate::error::VadError;
 use crate::{ProcessTimings, VadCapabilities, VoiceActivityDetector};
-use earshot::{DefaultPredictor, Detector};
+use earshot::Detector;
 use std::time::{Duration, Instant};
 
 /// The only sample rate Earshot accepts, in Hz.
@@ -64,14 +64,17 @@ pub const FRAME_SIZE: usize = 256;
 /// Frame duration in milliseconds (`FRAME_SIZE` at `SAMPLE_RATE`).
 pub const FRAME_DURATION_MS: u32 = 16;
 
+const _: () = assert!(SAMPLE_RATE as usize == earshot::SAMPLE_RATE);
+const _: () = assert!(FRAME_SIZE == earshot::FRAME_SIZE);
+
 /// Voice activity detector backed by the pure-Rust [`earshot`] crate.
 ///
 /// Create one per audio stream. See the [module documentation](self) for
 /// audio requirements and streaming semantics.
 pub struct EarshotVad {
-    /// Boxed because `Detector` keeps ~8 KiB of state inline; `default_boxed`
-    /// builds it directly on the heap instead of via an 8 KiB stack temporary.
-    detector: Box<Detector<DefaultPredictor>>,
+    /// Boxed because `Detector` keeps ~5 KiB of state inline; `default_boxed`
+    /// builds it directly on the heap instead of via a 5 KiB stack temporary.
+    detector: Box<Detector>,
     inference_time: Duration,
     frames: u64,
 }
@@ -124,7 +127,7 @@ impl VoiceActivityDetector for EarshotVad {
         }
 
         let start = Instant::now();
-        let score = self.detector.predict_i16(samples);
+        let score = self.detector.predict(samples).as_f32();
         self.inference_time += start.elapsed();
         self.frames += 1;
 
@@ -151,16 +154,27 @@ impl VoiceActivityDetector for EarshotVad {
 mod tests {
     use super::*;
 
-    /// Deterministic pseudo-speech: a sum of sines with a fixed seed-free
-    /// formula, so every run produces byte-identical input.
+    /// Deterministic pseudo-speech: a pitch- and syllable-modulated harmonic
+    /// stack with a closed-form phase so every run and offset is exact.
+    ///
+    /// Earshot 2.0 is trained to reject stationary music tones, so a flat
+    /// unmodulated sine chord scores near silence; modulating F0 and amplitude
+    /// envelope gives a speech-like signal without checking in a WAV fixture.
     fn tone(offset: usize, len: usize) -> Vec<i16> {
+        use std::f32::consts::TAU;
         (offset..offset + len)
             .map(|n| {
                 let t = n as f32 / SAMPLE_RATE as f32;
-                let v = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.4
-                    + (2.0 * std::f32::consts::PI * 700.0 * t).sin() * 0.25
-                    + (2.0 * std::f32::consts::PI * 1900.0 * t).sin() * 0.1;
-                (v * 12000.0) as i16
+                // Analytic integral of f0(t) = 140 + 35 * sin(2π * 2.2 * t).
+                let phase = TAU * 140.0 * t - (35.0 / 2.2) * (TAU * 2.2 * t).cos();
+                let env = 0.3 + 0.7 * (0.5 + 0.5 * (TAU * 3.5 * t).sin());
+                let v = (phase.sin() * 0.35
+                    + (2.0 * phase).sin() * 0.30
+                    + (3.0 * phase).sin() * 0.25
+                    + (5.0 * phase).sin() * 0.15
+                    + (7.0 * phase).sin() * 0.10)
+                    * env;
+                (v * 14000.0).clamp(-32768.0, 32767.0) as i16
             })
             .collect()
     }
@@ -221,7 +235,7 @@ mod tests {
     fn scores_are_finite_and_in_unit_range() {
         let mut vad = EarshotVad::new();
         let audio = tone(0, FRAME_SIZE * 40);
-        for (i, frame) in audio.chunks_exact(FRAME_SIZE).enumerate() {
+        for (i, frame) in audio.as_chunks::<FRAME_SIZE>().0.iter().enumerate() {
             let score = vad.process(frame, SAMPLE_RATE).unwrap();
             assert!(score.is_finite(), "frame {i} score {score} is not finite");
             assert!(
@@ -229,8 +243,7 @@ mod tests {
                 "frame {i} score {score} outside 0.0..=1.0"
             );
         }
-        // Silence must also stay in range (and must not produce the -1.0
-        // sentinel the upstream crate returns for malformed frames).
+        // Silence must also stay in range.
         let mut vad = EarshotVad::new();
         for _ in 0..40 {
             let score = vad.process(&[0i16; FRAME_SIZE], SAMPLE_RATE).unwrap();
@@ -243,7 +256,9 @@ mod tests {
         let audio = tone(0, FRAME_SIZE * 24);
         let run = |vad: &mut EarshotVad| -> Vec<f32> {
             audio
-                .chunks_exact(FRAME_SIZE)
+                .as_chunks::<FRAME_SIZE>()
+                .0
+                .iter()
                 .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
                 .collect()
         };
@@ -254,7 +269,7 @@ mod tests {
         let mut reused = EarshotVad::new();
         // Dirty the recurrent state with different audio first.
         let noise = tone(7_777, FRAME_SIZE * 13);
-        for f in noise.chunks_exact(FRAME_SIZE) {
+        for f in noise.as_chunks::<FRAME_SIZE>().0 {
             reused.process(f, SAMPLE_RATE).unwrap();
         }
         let dirty = run(&mut reused);
@@ -279,12 +294,16 @@ mod tests {
         // Baseline: each stream scored by its own untouched detector.
         let mut solo_a = EarshotVad::new();
         let expected_a: Vec<f32> = audio_a
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| solo_a.process(f, SAMPLE_RATE).unwrap())
             .collect();
         let mut solo_b = EarshotVad::new();
         let expected_b: Vec<f32> = audio_b
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| solo_b.process(f, SAMPLE_RATE).unwrap())
             .collect();
 
@@ -294,8 +313,10 @@ mod tests {
         let mut got_a = Vec::new();
         let mut got_b = Vec::new();
         for (fa, fb) in audio_a
-            .chunks_exact(FRAME_SIZE)
-            .zip(audio_b.chunks_exact(FRAME_SIZE))
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
+            .zip(audio_b.as_chunks::<FRAME_SIZE>().0)
         {
             got_a.push(vad_a.process(fa, SAMPLE_RATE).unwrap());
             got_b.push(vad_b.process(fb, SAMPLE_RATE).unwrap());
@@ -358,7 +379,9 @@ mod tests {
     fn mean_score(audio: &[i16]) -> f32 {
         let mut vad = EarshotVad::new();
         let scores: Vec<f32> = audio
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
             .collect();
         scores.iter().sum::<f32>() / scores.len() as f32
@@ -376,6 +399,10 @@ mod tests {
         assert!(
             signal > silence + 0.2,
             "signal {signal:.3} is not separated from silence {silence:.3}"
+        );
+        assert!(
+            signal > 0.5,
+            "voiced signal scored {signal:.3}, at or below the suggested threshold"
         );
         assert!(
             silence < 0.5,
@@ -402,13 +429,15 @@ mod tests {
 
         let mut clean = EarshotVad::new();
         let expected: Vec<f32> = audio
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| clean.process(f, SAMPLE_RATE).unwrap())
             .collect();
 
         let mut interleaved = EarshotVad::new();
         let mut got = Vec::new();
-        for frame in audio.chunks_exact(FRAME_SIZE) {
+        for frame in audio.as_chunks::<FRAME_SIZE>().0 {
             // Wrong rate, wrong length, and both at once — all rejected.
             assert!(interleaved.process(frame, 8_000).is_err());
             assert!(interleaved.process(&frame[..100], SAMPLE_RATE).is_err());
@@ -424,7 +453,9 @@ mod tests {
         let audio = tone(0, FRAME_SIZE * 12);
         let run = |mut vad: EarshotVad| -> Vec<f32> {
             audio
-                .chunks_exact(FRAME_SIZE)
+                .as_chunks::<FRAME_SIZE>()
+                .0
+                .iter()
                 .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
                 .collect()
         };
@@ -439,11 +470,24 @@ mod tests {
         let run = || -> Vec<f32> {
             let mut vad = EarshotVad::new();
             audio
-                .chunks_exact(FRAME_SIZE)
+                .as_chunks::<FRAME_SIZE>()
+                .0
+                .iter()
                 .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
                 .collect()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn detector_state_stays_boxed_off_the_stack() {
+        // `earshot::Detector` holds ~5 KiB inline; `EarshotVad` boxes it so
+        // callers can move it freely without large stack copies.
+        assert!(
+            std::mem::size_of::<EarshotVad>() <= 64,
+            "EarshotVad grew to {} bytes",
+            std::mem::size_of::<EarshotVad>()
+        );
     }
 
     #[test]
@@ -457,12 +501,16 @@ mod tests {
 
         let mut streaming = EarshotVad::new();
         let continuous: Vec<f32> = audio
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| streaming.process(f, SAMPLE_RATE).unwrap())
             .collect();
 
         let isolated: Vec<f32> = audio
-            .chunks_exact(FRAME_SIZE)
+            .as_chunks::<FRAME_SIZE>()
+            .0
+            .iter()
             .map(|f| EarshotVad::new().process(f, SAMPLE_RATE).unwrap())
             .collect();
 

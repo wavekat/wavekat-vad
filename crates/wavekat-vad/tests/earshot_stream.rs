@@ -8,15 +8,24 @@
 use wavekat_vad::backends::earshot::{EarshotVad, FRAME_SIZE, SAMPLE_RATE};
 use wavekat_vad::{FrameAdapter, VoiceActivityDetector};
 
-/// Deterministic voiced-sounding signal: a fixed harmonic stack.
+/// Deterministic voiced-sounding signal: pitch- and syllable-modulated
+/// harmonic stack (Earshot 2.0's music-noise training suppresses stationary
+/// unmodulated sine chords).
 fn signal(offset: usize, len: usize) -> Vec<i16> {
+    use std::f32::consts::TAU;
     (offset..offset + len)
         .map(|n| {
             let t = n as f32 / SAMPLE_RATE as f32;
-            let v = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.4
-                + (2.0 * std::f32::consts::PI * 700.0 * t).sin() * 0.25
-                + (2.0 * std::f32::consts::PI * 1900.0 * t).sin() * 0.1;
-            (v * 12000.0) as i16
+            // Analytic integral of f0(t) = 140 + 35 * sin(2π * 2.2 * t).
+            let phase = TAU * 140.0 * t - (35.0 / 2.2) * (TAU * 2.2 * t).cos();
+            let env = 0.3 + 0.7 * (0.5 + 0.5 * (TAU * 3.5 * t).sin());
+            let v = (phase.sin() * 0.35
+                + (2.0 * phase).sin() * 0.30
+                + (3.0 * phase).sin() * 0.25
+                + (5.0 * phase).sin() * 0.15
+                + (7.0 * phase).sin() * 0.10)
+                * env;
+            (v * 14000.0).clamp(-32768.0, 32767.0) as i16
         })
         .collect()
 }
@@ -25,7 +34,9 @@ fn signal(offset: usize, len: usize) -> Vec<i16> {
 fn direct_scores(audio: &[i16]) -> Vec<f32> {
     let mut vad = EarshotVad::new();
     audio
-        .chunks_exact(FRAME_SIZE)
+        .as_chunks::<FRAME_SIZE>()
+        .0
+        .iter()
         .map(|f| vad.process(f, SAMPLE_RATE).unwrap())
         .collect()
 }

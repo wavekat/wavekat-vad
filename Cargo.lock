@@ -428,9 +428,9 @@ dependencies = [
 
 [[package]]
 name = "earshot"
-version = "1.2.1"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86b09710f15e995d175f80aa9101f37cd2bc12bb45593e7eac1809ab99acd1ab"
+checksum = "1f32de4d1fe8550b1b82514d26935604a9a36a8166bfffd805fb9c3134693624"
 
 [[package]]
 name = "easyfft"

@@ -72,12 +72,8 @@ const _: () = assert!(FRAME_SIZE == earshot::FRAME_SIZE);
 /// Create one per audio stream. See the [module documentation](self) for
 /// audio requirements and streaming semantics.
 pub struct EarshotVad {
-    /// Boxed because `Detector` keeps ~5 KiB of state inline.
-    ///
-    /// Constructed via `Box::new(Detector::default())` rather than
-    /// `Detector::default_boxed()` to avoid upstream UB where `default_boxed`
-    /// calls `assume_init()` before initializing `primed: bool`, `features`,
-    /// and `buffer` (https://github.com/pykeio/earshot/issues/10).
+    /// Boxed because `Detector` keeps ~5 KiB of state inline; `default_boxed`
+    /// builds it directly on the heap instead of via a 5 KiB stack temporary.
     detector: Box<Detector>,
     inference_time: Duration,
     frames: u64,
@@ -89,7 +85,7 @@ impl EarshotVad {
     /// Infallible: there is no model to load and no runtime to initialise.
     pub fn new() -> Self {
         Self {
-            detector: Box::new(Detector::default()),
+            detector: Detector::default_boxed(),
             inference_time: Duration::ZERO,
             frames: 0,
         }
